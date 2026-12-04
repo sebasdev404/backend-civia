@@ -8,7 +8,7 @@ _ENV_PATH = os.path.join(_BASE_DIR, ".env")
 
 class Settings(BaseSettings):
     ENVIRONMENT: Literal['development', 'test', 'production'] = 'development'
-    PROJECT_NAME: str = "Ordenemos a Neiva API - Escucha y gestión ciudadana"
+    PROJECT_NAME: str = "Orden para Neiva API - Escucha y gestión ciudadana"
     VERSION: str = "1.0.0"
     PUBLIC_ASSET_BASE: str = '/assets'
     PUBLIC_APP_URL: str = ''  # Base URL in account welcome emails; falls back to configured frontend CORS origin.
@@ -31,7 +31,7 @@ class Settings(BaseSettings):
 
     # Configuración de Inteligencia Artificial (OpenAI)
     OPENAI_API_KEY: Optional[str] = None
-    OPINION_ANALYSIS_MODEL: str = 'gpt-4o-mini'
+    OPINION_ANALYSIS_MODEL: str = 'gpt-6.2-sol'
     OPENAI_INITIAL_BUDGET: float = 10.00
     OPENAI_CONSUMED_USD: Optional[float] = None
     OPENAI_REAL_BALANCE: Optional[float] = None

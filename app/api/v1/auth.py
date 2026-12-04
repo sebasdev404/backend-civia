@@ -96,7 +96,7 @@ def register_user(user_in: UserCreate, background: BackgroundTasks, db: Session 
 
 @router.get("/users", response_model=List[UserAdministrationResponse])
 def get_all_users(db: Session = Depends(get_db)):
-    """Retorna la lista de todos los usuarios registrados en el sistema Ordenemos a Neiva."""
+    """Retorna la lista de todos los usuarios registrados en el sistema Orden para Neiva."""
     users = db.query(User).order_by(User.created_at.desc()).all()
     states = welcome_statuses(db, users)
     return [{**UserResponse.model_validate(user).model_dump(), 'welcome_email_status': states.get(user.id),
@@ -185,7 +185,7 @@ def reset_password(req: ResetPasswordRequest, background: BackgroundTasks, db: S
     background.add_task(process_outbox,db.get_bind())
 
     return ResetPasswordResponse(
-        message="¡Tu contraseña ha sido restablecida con éxito! Ingresando a Ordenemos a Neiva...",
+        message="¡Tu contraseña ha sido restablecida con éxito! Ingresando a Orden para Neiva...",
         access_token=access_token,
         token_type="bearer",
         user=user

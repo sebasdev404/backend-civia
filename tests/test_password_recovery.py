@@ -193,7 +193,7 @@ class MailTransportTests(unittest.TestCase):
             self.assertEqual(logo.get_content_type(), 'image/png')
             self.assertEqual(logo.get_content_disposition(), 'inline')
             self.assertTrue(logo.get_payload(decode=True).startswith(b'\x89PNG\r\n\x1a\n'))
-            self.assertIn('Ordenemos a Neiva', delivered['From'])
+            self.assertIn('Orden para Neiva', delivered['From'])
             self.assertIn('#151515', html)
             self.assertIn('#f3cc52', html)
             self.assertNotIn('CIVIA', html)
@@ -211,7 +211,7 @@ class MailTransportTests(unittest.TestCase):
             html = message.get_body(preferencelist=('html',)).get_content()
             self.assertIn('&lt;script&gt;unsafe&lt;/script&gt;', html)
             self.assertNotIn('<script>', html)
-            self.assertIn('Ordenemos a Neiva', message['Subject'])
+            self.assertIn('Orden para Neiva', message['Subject'])
             self.assertIn(f'cid:{LOGO_CID}', html)
             self.assertNotIn('CIVIA', html)
 

@@ -112,7 +112,9 @@ def contextual_counts(db, posts, period=None, rows=None):
     if rows is None: rows, _ = build_rows(db, facebook)
     rows = [r for r in rows if period.contains(r['time'])]
     usable = [r for r in rows if r['status'] == 'analyzed' and not r['needs_review']]
-    return {'source': 'Facebook', 'captured_text_comments': len(rows),
+    return {'source': 'Facebook', 'captured_text_comments': sum(r['status'] != 'not_applicable' for r in rows),
+        'emoji_only': sum(r.get('content_kind') == 'emoji_only' for r in rows),
+        'symbols_only': sum(r.get('content_kind') == 'symbols_only' for r in rows),
         'analyzed': sum(r['status'] == 'analyzed' for r in rows),
         'pending': sum(r['status'] == 'pending' for r in rows),
         'review': sum(r['needs_review'] for r in rows),
@@ -163,7 +165,7 @@ def overview(db, period=None):
     last_change = db.execute(select(func.max(latest.c.changed_at))).scalar()
     return {'generated_at': datetime.now(timezone.utc).isoformat(),
         'data_updated_at': iso(last_change),
-        'scope': (f"Período {period.date_from or 'inicio'} a {period.date_to or 'último dato'}, hora de Colombia. " if period.active else '') + 'Histórico guardado en Ordenemos a Neiva; no equivale a solicitudes confirmadas ni a una consulta en vivo de Meta.',
+        'scope': (f"Período {period.date_from or 'inicio'} a {period.date_to or 'último dato'}, hora de Colombia. " if period.active else '') + 'Histórico guardado en Orden para Neiva; no equivale a solicitudes confirmadas ni a una consulta en vivo de Meta.',
         'period': {**period.data(), 'comment_basis': 'Fecha del comentario', 'case_basis': 'Fecha del reporte, no fecha de resoluci?n', 'publication_basis': 'Publicaciones del per?odo; reacciones y contadores son acumulados guardados'},
         'timeline': temporal_summary(db, posts, period, context_rows),
         'cases': case_counts(db, period), 'capture': captured_metrics(posts, period), 'contextual': contextual_counts(db, posts, period, context_rows),

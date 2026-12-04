@@ -24,10 +24,10 @@ En el entorno local, la cuenta temporal ya quedó configurada privadamente y Gma
 
 ## Cuando se disponga del correo
 
-1. Activar la verificación en dos pasos en la cuenta Google y, si está disponible para esa cuenta, crear una contraseña de aplicación para Ordenemos a Neiva.
+1. Activar la verificación en dos pasos en la cuenta Google y, si está disponible para esa cuenta, crear una contraseña de aplicación para Orden para Neiva.
 2. Completar en `backend-civia/.env`: `SMTP_USER` con la dirección Gmail, `SMTP_PASSWORD` con su contraseña de aplicación y `SMTP_FROM_EMAIL` con la misma dirección. Para otro remitente, verificar primero que la cuenta/proveedor autoriza esa dirección.
 3. Reiniciar el backend para que lea los cambios. El frontend no necesita cambios ni una compilación nueva.
-4. Confirmar que el usuario que solicita recuperación tiene un buzón real registrado y accesible. Una dirección escrita en Ordenemos a Neiva no demuestra que ese buzón exista.
+4. Confirmar que el usuario que solicita recuperación tiene un buzón real registrado y accesible. Una dirección escrita en Orden para Neiva no demuestra que ese buzón exista.
 5. Solicitar la recuperación desde la pantalla, comprobar la llegada del código y completar el restablecimiento. Un diagnóstico de configuración completa no acredita entrega; hay que probarla con un destinatario autorizado.
 
 Google no ofrece contraseñas de aplicación para todas las configuraciones de cuenta. Su disponibilidad depende, entre otros factores, de la verificación en dos pasos y de las políticas de la cuenta. No usar la contraseña habitual de Gmail en `SMTP_PASSWORD`.
@@ -52,7 +52,7 @@ Referencias: [SMTP de Gmail](https://developers.google.com/workspace/gmail/imap/
 
 ## Diseño de los correos de seguridad
 
-Recuperación y aviso de cambio de contraseña usan el logo del acceso, el lema «Ordenemos a Neiva» y la paleta negra, verde y dorada de la plataforma. El nombre visible del remitente y los asuntos también utilizan ese lema. Los mensajes conservan texto alternativo y el código sigue venciendo a los 15 minutos.
+Recuperación y aviso de cambio de contraseña usan el logo del acceso, el lema «Orden para Neiva» y la paleta negra, verde y dorada de la plataforma. El nombre visible del remitente y los asuntos también utilizan ese lema. Los mensajes conservan texto alternativo y el código sigue venciendo a los 15 minutos.
 
 El aviso de contraseña actualizada presenta una confirmación destacada en verde, indicaciones para el siguiente acceso, el cierre de las sesiones anteriores y una advertencia dorada para cambios no reconocidos. Su diseño se comprobó entre 320 y 1440 px; los correos ya recibidos conservan su contenido original.
 

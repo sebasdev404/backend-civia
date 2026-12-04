@@ -116,7 +116,7 @@ class WelcomeEmailTests(unittest.TestCase):
 
     def test_template_escapes_credentials_and_uses_existing_identity(self):
         html = render_welcome_email('<script>USER</script>', 'person@fixture.invalid', 'Private<&Initial-2026!', 'SECRETARIO', 'https://portal.fixture.invalid/login')
-        self.assertIn('cid:' + LOGO_CID, html); self.assertIn('Ordenemos a Neiva', html)
+        self.assertIn('cid:' + LOGO_CID, html); self.assertIn('Orden para Neiva', html)
         self.assertIn('#22804d', html); self.assertIn('#f3cc52', html)
         self.assertIn('Secretaría', html); self.assertIn('Ingresar a la plataforma', html)
         self.assertNotIn('<script>USER</script>', html); self.assertIn('Private&lt;&amp;Initial-2026!', html)

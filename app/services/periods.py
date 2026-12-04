@@ -76,7 +76,15 @@ def comparison_period(unit, value):
     raise ValueError('Selecciona comparación por mes, semana o día')
 
 
-def timeline(rows, granularity='day'):
+def comment_bucket(row):
+    if row.get('status') == 'not_applicable':
+        return row['content_kind']
+    if row.get('needs_review', True):
+        return 'review'
+    return row.get('stance') or 'neutral'
+
+
+def timeline(rows, granularity='day', *, include_emotions=False, include_stances=True):
     groups = {}
     for row in rows:
         day = local_date(row.get('time'))
@@ -84,8 +92,14 @@ def timeline(rows, granularity='day'):
         key = day - timedelta(days=day.weekday()) if granularity == 'week' else day
         bucket = groups.setdefault(str(key), {'date': str(key), 'comments': 0, 'support': 0, 'criticism': 0, 'mixed': 0, 'neutral': 0, 'review': 0, 'topics': {}})
         bucket['comments'] += 1
-        stance = 'review' if row.get('needs_review', True) else row.get('stance', 'neutral')
-        bucket[stance] = bucket.get(stance, 0) + 1
-        topic = row.get('topic') or 'Sin clasificar'
-        bucket['topics'][topic] = bucket['topics'].get(topic, 0) + 1
+        if include_emotions:
+            emotion = row['emotion'] if row['status'] == 'analyzed' else 'Sin análisis emocional'
+            emotions = bucket.setdefault('emotions', {})
+            emotions[emotion] = emotions.get(emotion, 0) + 1
+        stance = comment_bucket(row) if include_stances else None
+        if stance:
+            bucket[stance] = bucket.get(stance, 0) + 1
+        if stance not in ('review', 'emoji_only', 'symbols_only'):
+            topic = row.get('topic') or 'Sin clasificar'
+            bucket['topics'][topic] = bucket['topics'].get(topic, 0) + 1
     return [groups[key] for key in sorted(groups)]

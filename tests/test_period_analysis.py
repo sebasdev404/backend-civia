@@ -167,6 +167,7 @@ class PeriodAnalysisTests(unittest.TestCase):
         self.assertEqual(len(data['items']),1);point=data['items'][0]
         self.assertEqual(point['source_comment_id'],'oct');self.assertEqual(point['case_id'],'case-oct')
         self.assertEqual(point['date_time'],self.comments[1]['time'])
+        self.assertEqual(point['comment_date'],'2026-10-01')
         self.assertEqual(point['location_precision'],'area_reference');self.assertTrue(point['municipality_explicit'])
         self.assertEqual(data['summary']['exact_coordinates_verified'],0)
         self.assertIn('otro municipio',data['unlocated'][0]['reason'])
@@ -177,6 +178,19 @@ class PeriodAnalysisTests(unittest.TestCase):
         self.assertGreaterEqual(data['unlocated_total'],3);self.assertEqual(len(data['unlocated']),1)
         next_page=report(self.db,unlocated_offset=1,unlocated_limit=1)
         self.assertNotEqual(data['unlocated'][0]['id'],next_page['unlocated'][0]['id'])
+
+    def test_map_timeline_counts_each_mention_and_search_can_find_a_case_code(self):
+        self.comments[1]['content'] = 'En Neiva, Chapinero y Las Granjas siguen sin agua'
+        self.post.raw_comments_json = json.dumps(self.comments)
+        self.db.commit()
+        params = {'date_from': '2026-10-01', 'date_to': '2026-10-31', 'search': 'CASE-OCT'}
+        data = self.client.get('/api/v1/map/reports', params=params).json()
+        self.assertEqual({item['neighborhood'] for item in data['items']}, {'Chapinero', 'Las Granjas'})
+        self.assertEqual(data['summary']['located_comments'], 1)
+        self.assertEqual(data['summary']['located_mentions'], 2)
+        self.assertEqual(data['timeline']['daily'][0]['comments'], 2)
+        self.assertEqual(data['timeline']['daily'][0]['topics'], {'Agua': 2})
+        self.assertEqual(data['timeline']['daily'][0]['review'], 0)
 
     def test_analysis_scope_uses_comment_dates_and_persists_range(self):
         self.db.query(CommentAnalysis).delete();self.db.commit()

@@ -13,7 +13,7 @@ from app.models.meta_post import MetaPost
 from sqlalchemy import or_, desc
 from datetime import date
 from typing import Literal
-from app.services.periods import get_period, Period, month_period, timeline, local_date
+from app.services.periods import comment_bucket, get_period, Period, month_period, timeline, local_date
 
 router = APIRouter(prefix="/conversation", tags=["Conversación Facebook"], dependencies=[Depends(get_current_user)])
 
@@ -34,6 +34,7 @@ class AnalysisInput(BaseModel):
     month: str | None = Field(default=None, pattern=r'^(all|[0-9]{4}-(0[1-9]|1[0-2]))$')
     post_id: str | None = Field(default=None, min_length=1, max_length=150)
     include_review: bool = True
+    recheck_neutral: bool = False
     date_from: date | None = None
     date_to: date | None = None
 
@@ -76,12 +77,15 @@ def comment_months(db: Session = Depends(get_db)):
 
 @router.get("")
 def get_overview(month: str | None = None, post_id: str | None = None,
-                 stance: str | None = Query(None, pattern="^(support|criticism|mixed|neutral|review)$"),
-                 topic: str | None = None, narrative: str | None = None,
+                 stance: Literal['support', 'criticism', 'mixed', 'neutral', 'unclear', 'review', 'pending', 'uncertain',
+                                 'implicit_stance', 'emoji_only', 'symbols_only', 'text_with_emoji', 'undated'] | None = None,
+                 audience: Literal['public', 'page'] | None = None,
+                 topic: str | None = None, narrative: str | None = None, classified_only: bool = False,
                  search: str | None = Query(None, max_length=200), offset: int = Query(0, ge=0),
                  limit: int = Query(30, ge=1, le=100), db: Session = Depends(get_db), period=Depends(get_period)):
     data = overview(db, month=month, post_id=post_id, stance=stance, topic=topic,
-                    narrative=narrative, search=search, offset=offset, limit=limit, period=period)
+                    narrative=narrative, classified_only=classified_only, search=search, offset=offset, limit=limit,
+                    period=period, audience=audience)
     job = latest_job(db, "analysis") if settings.AUTO_ANALYZE_ENABLED else None
     return {**data, "automatic_analysis": settings.AUTO_ANALYZE_ENABLED,
             "analysis_status": job.status if job else "idle",
@@ -94,7 +98,7 @@ def start_analysis(payload: AnalysisInput, db: Session = Depends(get_db), user=D
     if post_id := payload.post_id:
         get_post(db, post_id)
     return start_opinion_analysis(db, month=payload.month, post_id=payload.post_id,
-                                  include_review=payload.include_review, actor=user,
+                                  include_review=payload.include_review, recheck_neutral=payload.recheck_neutral, actor=user,
                                   date_from=str(payload.date_from) if payload.date_from else None,
                                   date_to=str(payload.date_to) if payload.date_to else None)
 
@@ -118,9 +122,13 @@ def compare_periods(months: str | None = Query(None, max_length=200),
     result = []
     for key, period in selections:
         selected = [r for r, day in dated if day is not None and period.contains(day)]
-        counts = {stance: sum(not r['needs_review'] and r['stance'] == stance for r in selected) for stance in ('support','criticism','mixed','neutral')}
+        counts = dict.fromkeys(('support', 'criticism', 'mixed', 'neutral', 'review', 'emoji_only', 'symbols_only'), 0)
+        for row in selected:
+            bucket = comment_bucket(row)
+            if bucket in counts:
+                counts[bucket] += 1
         result.append({'key': key, 'label': key, **period.data(), **({'month': key} if unit == 'month' else {}),
-                       'comments': len(selected), 'review': sum(r['needs_review'] for r in selected), **counts})
+                       'comments': len(selected), **counts})
     return {'unit': unit, 'periods': result, **({'months': result} if unit == 'month' else {}),
         'unknown_dates': sum(day is None for _, day in dated), 'basis': 'Fecha del comentario, America/Bogota; semanas ISO de lunes a domingo'}
 

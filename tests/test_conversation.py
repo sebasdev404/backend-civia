@@ -1,6 +1,7 @@
 """Pruebas aisladas: no escriben datos reales ni consumen llamadas a IA."""
 import json
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -65,6 +66,170 @@ class ConversationTests(unittest.TestCase):
         with patch.object(svc, "classify_batch", return_value=results) as model:
             response = self.client.post("/conversation/analyze", params={"post_id": "FB_1"})
         return response, model
+
+    def test_comment_formats_recognize_emoji_sequences_without_confusing_text(self):
+        examples = {
+            '👏🏽 😂!': 'emoji_only', '🇨🇴': 'emoji_only', '1️⃣': 'emoji_only',
+            '👨‍👩‍👧‍👦': 'emoji_only', '❤️': 'emoji_only',
+            '123': 'text', 'Sí 👍': 'text_with_emoji', '議題 👀': 'text_with_emoji',
+            '...?': 'symbols_only', ':)': 'symbols_only', '♥︎': 'symbols_only',
+        }
+        for content, expected in examples.items():
+            with self.subTest(content=content):
+                self.assertEqual(svc.comment_content_kind(content), expected)
+
+    def test_emoji_only_replaces_legacy_stance_in_reads_and_never_enters_ai_queue(self):
+        comments = [
+            {'id': 'emoji', 'content': '👏🏽', 'parent_id': 'mixed'},
+            {'id': 'symbols', 'content': '...'},
+            {'id': 'mixed', 'content': 'Tiene razón, Johan 👍'},
+            {'id': 'neutral', 'content': '¿Cuándo arreglan las vías?'},
+            {'id': 'ambiguous', 'content': 'Vaya, qué sorpresa'},
+            {'id': 'pending', 'content': 'Johan, puede confirmar la fecha?'},
+        ]
+        for comment in comments:
+            comment['time'] = '2026-11-13T15:00:00Z'
+        self.post.raw_comments_json = json.dumps(comments)
+        context = svc.context_for(self.post)
+        classified = {'emoji': result(), 'mixed': result(), 'neutral': result('neutral', emotion='Neutral'),
+                      'ambiguous': result('unclear', emotion='No determinada', needs_review=False)}
+        for comment in comments:
+            if comment['id'] in classified:
+                parent = comments[2]['content'] if comment.get('parent_id') else None
+                self.db.add(CommentAnalysis(post_id=self.post.id, comment_id=comment['id'],
+                            fingerprint=svc.fingerprint(context, comment, parent), result_json=json.dumps(classified[comment['id']])))
+        self.db.commit()
+
+        overview = self.client.get('/conversation', params={'date_from': '2026-11-13', 'date_to': '2026-11-13'}).json()
+        self.assertEqual(overview['summary']['captured'], 6)
+        self.assertEqual(overview['summary']['stances'], {'support': 1, 'neutral': 1})
+        self.assertEqual(overview['summary']['review'], 2)
+        self.assertEqual(overview['summary']['review_reasons'], {'ambiguous_stance': 1, 'pending_without_video_context': 1})
+        self.assertEqual(overview['summary']['content_kinds'], {'emoji_only': 1, 'symbols_only': 1, 'text_with_emoji': 1, 'text': 3})
+        bucket = overview['timeline']['daily'][0]
+        self.assertEqual((bucket['emoji_only'], bucket['symbols_only'], bucket['review']), (1, 1, 2))
+        self.assertEqual(sum(bucket['topics'].values()), 2)
+        emotions = {'Enojo o ira': 1, 'Neutral': 1, 'No determinada': 1, 'Sin análisis emocional': 3}
+        self.assertEqual(bucket['emotions'], emotions)
+        self.assertEqual(overview['timeline']['weekly'][0]['emotions'], emotions)
+
+        for filter_, expected in {'emoji_only': 'emoji', 'symbols_only': 'symbols', 'text_with_emoji': 'mixed',
+                                  'unclear': 'ambiguous', 'uncertain': 'ambiguous', 'pending': 'pending'}.items():
+            with self.subTest(filter=filter_):
+                response = self.client.get('/conversation', params={'stance': filter_})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([row['id'] for row in response.json()['items']], [expected])
+                if filter_ == 'emoji_only':
+                    self.assertEqual(response.json()['timeline']['daily'][0]['emotions'], {'Sin análisis emocional': 1})
+        emoji = overview['items'][0]
+        self.assertEqual(emoji['status'], 'not_applicable')
+        self.assertIsNone(emoji['stance'])
+        self.assertFalse(emoji['needs_review'])
+        self.assertEqual(json.loads(self.db.query(CommentAnalysis).filter_by(comment_id='emoji').one().result_json)['stance'], 'support')
+
+        theme = {'topic': 'Seguridad', 'narrative': 'agreement'}
+        self.assertEqual(self.client.get('/conversation', params=theme).json()['total'], 3)
+        classified_theme = self.client.get('/conversation', params={**theme, 'classified_only': True}).json()
+        self.assertEqual([item['id'] for item in classified_theme['items']], ['mixed', 'neutral'])
+
+        queued = list(svc.pending_by_post(self.db, include_review=True))
+        self.assertEqual([comment['id'] for _, _, batch in queued for comment, _ in batch], ['ambiguous', 'pending'])
+        comparison = self.client.get('/conversation/comparison', params={'unit': 'day', 'periods': '2026-11-13'}).json()['periods'][0]
+        self.assertEqual((comparison['comments'], comparison['support'], comparison['neutral'], comparison['review'],
+                          comparison['emoji_only'], comparison['symbols_only']), (6, 1, 1, 2, 1, 1))
+
+    def test_public_balance_partitions_every_comment_and_review_preserves_implicit_cases(self):
+        comments = [
+            {'id': 'support', 'content': 'Tiene razón', 'author_id': 'another-account', 'author': 'Johan Steed'},
+            {'id': 'official', 'content': 'Gracias por apoyar la denuncia', 'author_id': 'page-1', 'author': 'Página'},
+            {'id': 'criticism', 'content': 'Johan nunca propone nada'},
+            {'id': 'mixed', 'content': 'Comparto la denuncia, pero hace falta una propuesta'},
+            {'id': 'neutral', 'content': '¿Cuándo arreglan el estadio?'},
+            {'id': 'implicit', 'content': 'Empezó la campaña política con el estadio'},
+            {'id': 'pending', 'content': 'El estadio necesita arreglos'},
+            {'id': 'emoji', 'content': '👏'},
+            {'id': 'symbols', 'content': '...'},
+        ]
+        for comment in comments[:-1]:
+            comment['time'] = '2026-11-13T15:00:00Z'
+        self.post.raw_comments_json = json.dumps(comments)
+        context = svc.context_for(self.post)
+        classifications = {
+            'support': result(), 'official': result(), 'criticism': result('criticism'),
+            'mixed': result('mixed'), 'neutral': result('neutral', target='Johan', narrative='request'),
+            'implicit': result('neutral', target='Johan', narrative='only_criticizes'),
+        }
+        for comment in comments:
+            if classification := classifications.get(comment['id']):
+                self.db.add(CommentAnalysis(post_id=self.post.id, comment_id=comment['id'],
+                            fingerprint=svc.fingerprint(context, comment, None), result_json=json.dumps(classification)))
+        self.db.commit()
+
+        with patch.object(svc.settings, 'META_PAGE_ID', 'page-1'):
+            all_comments = self.client.get('/conversation', params={'limit': 1}).json()
+            public_support = self.client.get('/conversation', params={'audience': 'public', 'stance': 'support'}).json()
+            page_comments = self.client.get('/conversation', params={'audience': 'page'}).json()
+            review = self.client.get('/conversation', params={'stance': 'implicit_stance'}).json()
+            neutral = self.client.get('/conversation', params={'stance': 'neutral'}).json()
+            dated = self.client.get('/conversation', params={'date_from': '2026-11-13', 'date_to': '2026-11-13'}).json()
+            undated = self.client.get('/conversation', params={'stance': 'undated'}).json()
+
+        groups = all_comments['summary']['audience_breakdown']
+        self.assertEqual(all_comments['total'], 9)
+        self.assertEqual(groups['all'], {'total': 9, 'support': 2, 'criticism': 1, 'mixed': 1, 'neutral': 1,
+                                         'pending': 1, 'uncertain': 1, 'emoji_only': 1, 'symbols_only': 1})
+        self.assertEqual(groups['all'], {key: groups['public'][key] + groups['page'][key] for key in groups['all']})
+        self.assertEqual(groups['public']['support'], 1)
+        self.assertEqual(public_support['summary']['audience_breakdown'], groups)
+        self.assertEqual([item['id'] for item in public_support['items']], ['support'])
+        self.assertEqual([item['audience'] for item in page_comments['items']], ['page'])
+        self.assertEqual([item['id'] for item in review['items']], ['implicit'])
+        self.assertEqual(review['items'][0]['review_reason'], 'implicit_stance')
+        self.assertEqual([item['id'] for item in neutral['items']], ['neutral'])
+        self.assertEqual(dated['summary']['audience_breakdown']['all']['total'], 8)
+        self.assertEqual(dated['period']['unknown_dates'], 1)
+        self.assertEqual([item['id'] for item in undated['items']], ['symbols'])
+        self.assertEqual(undated['timeline']['daily'], [])
+
+    def test_recheck_processes_saved_neutral_results_once_and_keeps_the_total(self):
+        comments = [
+            {'id': 'support', 'content': 'Tiene razón'},
+            {'id': 'neutral', 'content': 'Paso siempre por allí y sigue igual'},
+            {'id': 'flagged', 'content': 'Ya empezó a hacer campaña con el estadio'},
+            {'id': 'stays_neutral', 'content': '¿A qué hora es el debate?'},
+            {'id': 'pending', 'content': 'Hay que revisar el estadio'},
+            {'id': 'emoji', 'content': '👏'},
+        ]
+        for comment in comments:
+            comment['time'] = '2026-11-13T15:00:00Z'
+        self.post.raw_comments_json = json.dumps(comments)
+        context = svc.context_for(self.post)
+        classifications = {
+            'support': result(), 'neutral': result('neutral'), 'stays_neutral': result('neutral'),
+            'flagged': result('neutral', target='Johan', narrative='only_criticizes'),
+        }
+        for comment in comments:
+            if classification := classifications.get(comment['id']):
+                self.db.add(CommentAnalysis(post_id=self.post.id, comment_id=comment['id'],
+                            fingerprint=svc.fingerprint(context, comment, None), result_json=json.dumps(classification),
+                            updated_at=datetime(2000, 1, 1, tzinfo=timezone.utc)))
+        self.db.commit()
+        period = {'date_from': '2026-11-01', 'date_to': '2026-11-30'}
+        before = self.client.get('/conversation', params=period).json()
+        self.assertEqual(before['summary']['neutral_recheck_eligible'], 3)
+        cutoff = datetime.now(timezone.utc)
+        with patch.object(svc, 'classify_batch', return_value={'neutral': result(), 'flagged': result('criticism'),
+                                                               'stays_neutral': result('neutral')}) as provider:
+            first = svc.analyze_all(self.db, **period, recheck_neutral=True, review_before=cutoff)
+            self.assertEqual({row['id'] for row in provider.call_args.args[1]}, {'neutral', 'flagged', 'stays_neutral'})
+            resumed = svc.analyze_all(self.db, **period, recheck_neutral=True, review_before=cutoff, previous=first)
+            self.assertEqual(provider.call_count, 1)
+        after = self.client.get('/conversation', params=period).json()
+        self.assertEqual(first['processed'], 3)
+        self.assertEqual(resumed['processed'], 3)
+        self.assertEqual(after['total'], before['total'])
+        self.assertEqual(after['summary']['stances'], {'support': 2, 'criticism': 1, 'neutral': 1})
+        self.assertEqual(after['summary']['pending'], 1)
 
     def test_video_caption_does_not_substitute_for_video_content(self):
         response, model = self.analyze()

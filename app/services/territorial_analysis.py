@@ -23,13 +23,14 @@ def catalog():
 def report(db, period=None, *, category=None, priority=None, zone=None, source=None, status=None, search=None, unlocated_offset=0, unlocated_limit=30, posts=None, analyzed_rows=None):
     period = period or Period()
     places, pattern = catalog()
+    term = normalized(search) if search else ''
     cases = {}
     for case in filtered_cases(db):
         post = re.search(r'\[Post ID\]:\s*([^\s]+)', case.internal_notes or '')
         comment = re.search(r'\[Comment ID\]:\s*([^\s]+)', case.internal_notes or '')
         if post and comment: cases.setdefault((post[1], comment[1]), case)
-    points, unlocated, dated_rows = [], [], []
-    unknown_dates, captured, dated_in_period = 0, 0, 0
+    points, unlocated = [], []
+    unknown_dates, captured, dated_in_period, located_comments = 0, 0, 0, 0
     from app.services.conversation import build_rows
     if posts is None: posts = db.query(MetaPost).order_by(MetaPost.created_time.desc(), MetaPost.id).all()
     if analyzed_rows is None: rows, _ = build_rows(db, [post for post in posts if 'facebook' in (post.source or 'Facebook').lower()])
@@ -39,14 +40,16 @@ def report(db, period=None, *, category=None, priority=None, zone=None, source=N
         for comment in captured_comments(post):
             captured += 1
             stamp = comment.get('created_time') or comment.get('time')
-            if local_date(stamp) is None: unknown_dates += 1
-            if not period.contains(stamp): continue
+            day = local_date(stamp)
+            if day is None: unknown_dates += 1
+            if not period.contains(day): continue
             dated_in_period += 1
             case = cases.get((post.id, comment['id']))
             analysis = analyses.get((post.id,comment['id'])) or {}
             base = {'case_id': case.id if case else None, 'source_post_id': post.id, 'source_comment_id': comment['id'],
                 'title': case.title if case else post.title, 'description': comment['content'], 'date_time': stamp,
-                'source': post.source or 'Facebook', 'category': case.category if case else analysis.get('topic') or 'Sin clasificar',
+                'comment_date': day.isoformat() if day else None,
+                'source': post.source or 'Sin fuente registrada', 'category': case.category if case else analysis.get('topic') or 'Sin clasificar',
                 'priority': case.priority if case else 'Sin determinar', 'sentiment': case.sentiment if case else 'Sin evaluar',
                 'status': case.status if case else 'Mención sin expediente', 'reports_count': 1,
                 'source_url': comment.get('permalink_url') or post.permalink_url,
@@ -58,7 +61,9 @@ def report(db, period=None, *, category=None, priority=None, zone=None, source=N
                     'Registrar la verificación, las gestiones realizadas y su resultado.']}
             if any(value and value != 'all' and base[field] != value for value, field in ((category,'category'),(priority,'priority'),(source,'source'),(status,'status'))): continue
             matches = list(dict.fromkeys(match[1] for match in pattern.finditer(normalized(comment['content']))))
-            if search and normalized(search) not in normalized(base['title'] + ' ' + base['description'] + ' ' + ' '.join(places[name]['name'] for name in matches)): continue
+            if term and term not in normalized(' '.join([
+                    base['title'], base['description'], base['case_id'] or '', comment['id'],
+                    *(places[name]['name'] for name in matches)])): continue
             contrary = re.search(r'\b(?:en|municipio de|ciudad de)\s+(bogota|medellin|cali|pitalito|garzon|florencia|ibague|palermo|rivera|campoalegre|gigante|la plata)\b', normalized(comment['content']))
             if contrary and not re.search(r'\bneiva\b', normalized(comment['content'])):
                 unlocated.append({**base, 'id': 'mention-' + hashlib.sha256((post.id+':'+comment['id']).encode()).hexdigest()[:20],
@@ -78,16 +83,18 @@ def report(db, period=None, *, category=None, priority=None, zone=None, source=N
                     'municipality_explicit': bool(re.search(r'(?<!\w)neiva(?!\w)', normalized(comment['content']))),
                     'location_note': 'Referencia aproximada de barrio/comuna. El comentario no confirma dirección ni coordenadas exactas.'})
                 added = True
-            if added: dated_rows.append({'time': stamp, 'topic': base['category']})
+            if added: located_comments += 1
     counts = Counter(point['neighborhood'] for point in points)
+    dated_mentions = [{'time': point['comment_date'], 'topic': point['category']} for point in points]
     return {'period': {**period.data(), 'basis': 'Fecha del comentario'}, 'items': points,
         'unlocated': unlocated[unlocated_offset:unlocated_offset+unlocated_limit], 'unlocated_total': len(unlocated),
         'unlocated_offset': unlocated_offset, 'unlocated_limit': unlocated_limit,
         'summary': {'captured_comments': captured, 'comments_in_period': dated_in_period, 'unknown_dates': unknown_dates,
-            'located_mentions': len(points), 'located_comments': len(dated_rows), 'exact_coordinates_verified': 0,
+            'located_mentions': len(points), 'located_comments': located_comments, 'exact_coordinates_verified': 0,
             'unlocated_comments': len(unlocated), 'without_case': sum(not p['case_id'] for p in points)},
         'locations': [{'location': key, 'mentions': count} for key, count in counts.most_common()],
-        'timeline': {'daily': timeline(dated_rows), 'weekly': timeline(dated_rows, 'week')},
+        'timeline': {'daily': timeline(dated_mentions, include_stances=False),
+                     'weekly': timeline(dated_mentions, 'week', include_stances=False)},
         'notes': ['Un punto representa una mención territorial capturada, no confirma una problemática.',
                   'Sin ubicación se muestra aparte para no inventar coordenadas ni excluir silenciosamente temas.',
                   'Las fechas desconocidas se conservan en el histórico; no se asignan por suposición a un rango.']}

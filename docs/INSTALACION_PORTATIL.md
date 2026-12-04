@@ -1,4 +1,4 @@
-# Abrir Ordenemos a Neiva en otro portátil
+# Abrir Orden para Neiva en otro portátil
 
 Guía actualizada el 27 de noviembre de 2026. Los dos repositorios contienen el código, las migraciones y las plantillas de configuración. La base de datos, las credenciales y los archivos descargados se trasladan por un canal privado.
 

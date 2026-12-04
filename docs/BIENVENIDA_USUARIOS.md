@@ -8,7 +8,7 @@ Implementado y comprobado el 26 de noviembre de 2026.
 2. Registra nombre, correo, rol y contraseña inicial. Se conserva el valor inicial `1234` solicitado por el propietario; otra contraseña debe cumplir la política vigente.
 3. Al guardar se crean la cuenta y un trabajo de bienvenida en la misma transacción. Una operación rechazada no deja una bienvenida huérfana.
 4. El envío se procesa después de la respuesta HTTP y se recupera desde la cola persistente si el proceso se reinicia. Un fallo SMTP no elimina la cuenta creada.
-5. El usuario recibe nombre, correo de acceso, contraseña inicial, rol y botón **Ingresar a la plataforma**, con alternativa de URL escrita. La plantilla usa el logo adjunto del proyecto, el lema Ordenemos a Neiva y los colores negro, verde y dorado. Incluye versión de texto plano.
+5. El usuario recibe nombre, correo de acceso, contraseña inicial, rol y botón **Ingresar a la plataforma**, con alternativa de URL escrita. La plantilla usa el logo adjunto del proyecto, el lema Orden para Neiva y los colores negro, verde y dorado. Incluye versión de texto plano.
 6. El usuario puede ingresar y cambiar su clave desde **Mi cuenta y seguridad**, cumpliendo los requisitos de contraseña. La bienvenida recomienda cambiarla; este cambio no añade un bloqueo obligatorio del primer inicio de sesión.
 
 El remitente es el correo SMTP del servidor. El destinatario es el correo registrado para la cuenta nueva. No se usa el correo personal de cada nuevo usuario como remitente.

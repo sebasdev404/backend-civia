@@ -5,6 +5,7 @@ bcrypt==5.0.0
 cffi==2.1.1
 click==8.5.0
 cryptography==50.0.2
+emoji==2.16.0
 et_xmlfile==2.0.0
 fastapi==0.142.2
 GeoAlchemy2==0.20.0
