@@ -29,16 +29,22 @@ def grouped(query, column):
     return {str(key or 'Sin clasificar'): count for key, count in query.with_entities(column, func.count(Case.id)).group_by(column)}
 
 
-def case_counts(db):
+def case_counts(db, period=None):
+    from app.services.periods import Period, local_date
+    period = period or Period()
     query = filtered_cases(db)
+    date_records = db.query(Case.id, Case.date_time).all()
+    ids = [key for key, stamp in date_records if period.contains(stamp)] if period.active else None
+    if ids is not None: query = query.filter(Case.id.in_(ids))
     statuses = grouped(query, Case.status)
     sources = Counter()
     for name, count in grouped(query, Case.source).items():
         sources[channel(name)] += count
     opened = query.filter(Case.status.in_(['Pendiente', 'Nuevo', 'En Gestión']))
     return {
-        'stored': db.query(Case).count(), 'total': sum(statuses.values()),
-        'duplicates_excluded': db.query(CaseConsolidation).filter(CaseConsolidation.undone_at.is_(None)).count(),
+        'stored': len(ids) if ids is not None else db.query(Case).count(), 'total': sum(statuses.values()),
+        'unknown_dates': sum(local_date(stamp) is None for _, stamp in date_records),
+        'duplicates_excluded': db.query(CaseConsolidation).filter(CaseConsolidation.undone_at.is_(None), CaseConsolidation.duplicate_case_id.in_(ids)).count() if ids is not None else db.query(CaseConsolidation).filter(CaseConsolidation.undone_at.is_(None)).count(),
         'open': opened.count(), 'pending': statuses.get('Pendiente', 0) + statuses.get('Nuevo', 0),
         'in_progress': statuses.get('En Gestión', 0), 'resolved': statuses.get('Resuelto', 0),
         'no_request': statuses.get('No requiere gestión', 0),
@@ -52,7 +58,10 @@ def case_counts(db):
     }
 
 
-def captured_metrics(posts):
+def captured_metrics(posts, period=None):
+    from app.services.periods import Period
+    period = period or Period()
+    publication_count = 0
     sources, terms = {}, Counter()
     missing, unreadable = 0, 0
     stop = set('estos estas todos todas donde sobre entre hasta desde porque mucho muchos tienen hacer hacen puede pueden cuando estan tiene haber habia señor alcalde johan steed neiva para pero como que del las los una unos unas esto esta este con por mas muy solo eso sin hay'.split())
@@ -60,22 +69,27 @@ def captured_metrics(posts):
         name = channel(post.source)
         row = sources.setdefault(name, {'source': name, 'posts': 0, 'captured_comments': 0,
             'reported_comments': 0, 'reported_unknown_posts': 0})
-        row['posts'] += 1
-        if post.total_comments is None or post.total_comments < 0:
+        publication_in_period = not period.active or period.contains(getattr(post, 'created_time', None) or getattr(post, 'published_at', None))
+        if publication_in_period:
+            row['posts'] += 1
+            publication_count += 1
+        if not publication_in_period:
+            pass
+        elif post.total_comments is None or post.total_comments < 0:
             row['reported_unknown_posts'] += 1
         else:
             row['reported_comments'] += post.total_comments
         if post.raw_comments_json is None or not post.raw_comments_json.strip():
-            missing += 1
+            missing += int(publication_in_period)
             continue
         try:
             raw = json.loads(post.raw_comments_json)
             if not isinstance(raw, list):
                 raise ValueError('Capture is not a list')
         except (ValueError, TypeError):
-            unreadable += 1
+            unreadable += int(publication_in_period)
             continue
-        unique = {str(c['id']): c for c in raw if isinstance(c, dict) and c.get('id')}
+        unique = {str(c['id']): c for c in raw if isinstance(c, dict) and c.get('id') and period.contains(c.get('created_time') or c.get('time'))}
         row['captured_comments'] += len(unique)
         for comment in unique.values():
             content = comment.get('content') or comment.get('message')
@@ -83,7 +97,7 @@ def captured_metrics(posts):
                 terms.update(w for w in re.findall(r'\b[a-záéíóúñ]{5,}\b', content.casefold()) if w not in stop)
     channels = sorted(sources.values(), key=lambda r: (-r['captured_comments'], r['source']))
     return {
-        'posts': len(posts), 'captured_comments': sum(r['captured_comments'] for r in channels),
+        'posts': publication_count, 'captured_comments': sum(r['captured_comments'] for r in channels),
         'reported_comments': sum(r['reported_comments'] for r in channels),
         'reported_unknown_posts': sum(r['reported_unknown_posts'] for r in channels),
         'posts_without_capture': missing, 'unreadable_captures': unreadable, 'channels': channels,
@@ -91,9 +105,12 @@ def captured_metrics(posts):
     }
 
 
-def contextual_counts(db, posts):
+def contextual_counts(db, posts, period=None, rows=None):
+    from app.services.periods import Period
+    period = period or Period()
     facebook = [p for p in posts if channel(p.source) == 'Facebook']
-    rows, _ = build_rows(db, facebook)
+    if rows is None: rows, _ = build_rows(db, facebook)
+    rows = [r for r in rows if period.contains(r['time'])]
     usable = [r for r in rows if r['status'] == 'analyzed' and not r['needs_review']]
     return {'source': 'Facebook', 'captured_text_comments': len(rows),
         'analyzed': sum(r['status'] == 'analyzed' for r in rows),
@@ -102,8 +119,11 @@ def contextual_counts(db, posts):
         'usable': len(usable), 'stances': dict(Counter(r['stance'] for r in usable))}
 
 
-def territorial_counts(db):
+def territorial_counts(db, period=None):
+    from app.services.periods import Period
+    period = period or Period()
     items, audit = audit_incidents(db, db.query(Incident).all())
+    items = [item for item in items if period.contains(item.get('date_time'))]
     unique, locations = set(), Counter()
     for item in items:
         key = (item['source_post_id'], item['source_comment_id'], item['evidence_text'].casefold())
@@ -121,9 +141,20 @@ def iso(value):
     return value.replace(tzinfo=timezone.utc).isoformat() if value.tzinfo is None else value.isoformat()
 
 
-def overview(db):
+def capture_territorial_counts(db, period=None, posts=None, context_rows=None):
+    from app.services.territorial_analysis import report
+    data = report(db, period, posts=posts, analyzed_rows=context_rows, unlocated_limit=1)
+    return {'stored': db.query(Incident).count(), 'traceable_rows': len(data['items']),
+        'captured_mentions': len(data['items']), 'excluded_rows': data['unlocated_total'],
+        'exact_coordinates_verified': data['summary']['exact_coordinates_verified'], 'locations': data['locations'][:10]}
+
+
+def overview(db, period=None):
+    from app.services.periods import Period, timeline, local_date
+    period = period or Period()
     # This aggregate read never refreshes Meta, creates cases or invokes AI.
     posts = db.query(MetaPost).all()
+    context_rows, _ = build_rows(db, [post for post in posts if channel(post.source) == 'Facebook'])
     # A consolidation or context edit can change the summary without updating a case.
     timestamps = (Case.updated_at, MetaPost.updated_at, CommentAnalysis.updated_at, PostContext.updated_at,
         CaseProvenanceReview.checked_at, CaseConsolidation.created_at, CaseConsolidation.undone_at,
@@ -132,7 +163,17 @@ def overview(db):
     last_change = db.execute(select(func.max(latest.c.changed_at))).scalar()
     return {'generated_at': datetime.now(timezone.utc).isoformat(),
         'data_updated_at': iso(last_change),
-        'scope': 'Histórico guardado en Ordenemos a Neiva; no equivale a solicitudes confirmadas ni a una consulta en vivo de Meta.',
-        'cases': case_counts(db), 'capture': captured_metrics(posts), 'contextual': contextual_counts(db, posts),
-        'territorial': territorial_counts(db),
+        'scope': (f"Período {period.date_from or 'inicio'} a {period.date_to or 'último dato'}, hora de Colombia. " if period.active else '') + 'Histórico guardado en Ordenemos a Neiva; no equivale a solicitudes confirmadas ni a una consulta en vivo de Meta.',
+        'period': {**period.data(), 'comment_basis': 'Fecha del comentario', 'case_basis': 'Fecha del reporte, no fecha de resoluci?n', 'publication_basis': 'Publicaciones del per?odo; reacciones y contadores son acumulados guardados'},
+        'timeline': temporal_summary(db, posts, period, context_rows),
+        'cases': case_counts(db, period), 'capture': captured_metrics(posts, period), 'contextual': contextual_counts(db, posts, period, context_rows),
+        'territorial': capture_territorial_counts(db, period, posts, context_rows),
         'response_time': {'average_hours': None, 'reason': 'No hay eventos de atención estructurados suficientes para calcular este tiempo.'}}
+
+
+def temporal_summary(db, posts, period, rows=None):
+    from app.services.periods import local_date, timeline
+    if rows is None: rows, _ = build_rows(db, [p for p in posts if channel(p.source) == 'Facebook'])
+    selected = [r for r in rows if period.contains(r['time'])]
+    return {'daily': timeline(selected), 'weekly': timeline(selected, 'week'),
+            'unknown_dates': sum(local_date(r['time']) is None for r in rows)}

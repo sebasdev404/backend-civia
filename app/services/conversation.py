@@ -157,13 +157,16 @@ def analysis_for(context, comment, parent, stored):
                    if not context["ready"] else "Pendiente de análisis contextual.")
 
 
-def facebook_posts(db, month=None, post_id=None):
+def facebook_posts(db, month=None, post_id=None, include_comments=True):
     query = db.query(MetaPost).filter(or_(MetaPost.source.ilike("%Facebook%"),
                                         MetaPost.source.is_(None) & ~MetaPost.id.like("IG_%")))
     if month and month != "all":
         query = query.filter(MetaPost.month_key == month)
     if post_id:
         query = query.filter(MetaPost.id == post_id)
+    if not include_comments:
+        from sqlalchemy.orm import defer
+        query = query.options(defer(MetaPost.raw_comments_json), defer(MetaPost.cover_image))
     return query.order_by(desc(MetaPost.created_time), desc(MetaPost.id)).all()
 
 
@@ -181,7 +184,7 @@ def build_rows(db, posts):
             analysis = analysis_for(context, comment, parent, saved.get((post.id, comment["id"])))
             rows.append({"id": comment["id"], "post_id": post.id, "post_title": post.title,
                          "post_url": post.permalink_url, "author": comment.get("author") or "Perfil protegido",
-                         "content": comment["content"], "time": comment.get("time"), "parent": parent,
+                         "content": comment["content"], "time": comment.get("created_time") or comment.get("time"), "parent": parent,
                          "permalink_url": comment.get("permalink_url"), "context_source": context["source"], **analysis})
         summaries.append({"id": post.id, "title": post.title, "month": post.month_key,
                           "captured": len(comments), "reported": post.total_comments or 0,
@@ -190,8 +193,14 @@ def build_rows(db, posts):
     return rows, summaries
 
 
-def overview(db, *, month=None, post_id=None, stance=None, topic=None, narrative=None, search=None, offset=0, limit=30):
-    rows, posts = build_rows(db, facebook_posts(db, month, post_id))
+def overview(db, *, month=None, post_id=None, stance=None, topic=None, narrative=None, search=None, offset=0, limit=30, period=None):
+    from app.services.periods import Period, local_date, timeline
+    period = period or Period()
+    rows, posts = build_rows(db, facebook_posts(db, None if period.active else month, post_id))
+    unknown_dates = sum(local_date(r['time']) is None for r in rows)
+    rows = [r for r in rows if period.contains(r['time'])]
+    post_ids = {r['post_id'] for r in rows}
+    if period.active: posts = [p for p in posts if p['id'] in post_ids]
     pending_rows = [r for r in rows if r["status"] == "pending"]
     classified = [r for r in rows if r["status"] == "analyzed" and not r["needs_review"]]
     counts = Counter(r["stance"] for r in classified)
@@ -217,6 +226,8 @@ def overview(db, *, month=None, post_id=None, stance=None, topic=None, narrative
                         "posts_missing_context": sum(not p["context_ready"] for p in posts)},
             "themes": [{"topic": t, "narrative": n, "label": NARRATIVES[n], "count": c}
                        for (t, n), c in themes.most_common(20)],
+            "period": {**period.data(), 'basis': 'Fecha del comentario', 'unknown_dates': unknown_dates},
+            "timeline": {'daily': timeline(selected), 'weekly': timeline(selected, 'week')},
             "posts": posts, "items": selected[offset:offset + limit], "total": len(selected),
             "has_more": offset + limit < len(selected), "ai_available": ai_classifier.client is not None}
 
@@ -247,17 +258,19 @@ def classify_batch(context, comments, client):
     return results
 
 
-def analyze_pending(db, *, post_id=None, month=None, limit=20):
+def analyze_pending(db, *, post_id=None, month=None, limit=20, date_from=None, date_to=None):
     if not _ANALYSIS_LOCK.acquire(blocking=False):
         return {"processed": 0, "detail": "Ya hay un análisis contextual en curso. Actualiza la vista en unos momentos."}
     try:
-        return _analyze_pending(db, post_id=post_id, month=month, limit=limit)
+        return _analyze_pending(db, post_id=post_id, month=month, limit=limit, date_from=date_from, date_to=date_to)
     finally:
         _ANALYSIS_LOCK.release()
 
 
-def pending_by_post(db, *, post_id=None, month=None, include_review=False, review_before=None):
-    posts = facebook_posts(db, month, post_id)
+def pending_by_post(db, *, post_id=None, month=None, include_review=False, review_before=None, date_from=None, date_to=None):
+    from app.services.periods import Period
+    period = Period(date_from, date_to)
+    posts = facebook_posts(db, None if period.active else month, post_id)
     ids = [p.id for p in posts]
     saved_contexts = {c.post_id: c for c in db.query(PostContext).filter(PostContext.post_id.in_(ids))}
     saved = {(a.post_id, a.comment_id): a for a in db.query(CommentAnalysis).filter(CommentAnalysis.post_id.in_(ids))}
@@ -268,6 +281,7 @@ def pending_by_post(db, *, post_id=None, month=None, include_review=False, revie
         by_id = {c["id"]: c["content"] for c in comments}
         todo = []
         for comment in comments:
+            if not period.contains(comment.get("created_time") or comment.get("time")): continue
             parent = by_id.get(str(comment.get("parent_id")))
             stored = saved.get((identity, comment["id"]))
             analysis = analysis_for(context, comment, parent, stored)
@@ -283,11 +297,11 @@ def pending_by_post(db, *, post_id=None, month=None, include_review=False, revie
             yield identity, context, todo
 
 
-def _analyze_pending(db, *, post_id=None, month=None, limit=20):
+def _analyze_pending(db, *, post_id=None, month=None, limit=20, date_from=None, date_to=None):
     if ai_classifier.client is None:
         return {"status": "failed", "processed": 0, "detail": "La IA no está disponible. Los comentarios conservan su estado pendiente."}
     processed = 0
-    for identity, context, todo in pending_by_post(db, post_id=post_id, month=month):
+    for identity, context, todo in pending_by_post(db, post_id=post_id, month=month, date_from=date_from, date_to=date_to):
         # Lotes pequeños con escritura por lote; reintentar no vuelve a cobrar lo ya guardado.
         todo = todo[:limit - processed]
         for start in range(0, len(todo), 5):
@@ -322,7 +336,7 @@ def _provider_failure(exc):
     return 'La IA no completó el lote después de reintentarlo. El avance está guardado y puedes reanudar sin repetir los resultados ya confirmados.'
 
 
-def analyze_all(db, *, month=None, post_id=None, include_review=True, review_before=None,
+def analyze_all(db, *, month=None, post_id=None, include_review=True, review_before=None, date_from=None, date_to=None,
                 previous=None, progress=lambda **value: None, should_cancel=lambda: False,
                 checkpoint=lambda **value: None, concurrency=1):
     """One pass over a snapshot, including uncertain results once; commit each batch."""
@@ -332,7 +346,7 @@ def analyze_all(db, *, month=None, post_id=None, include_review=True, review_bef
         if ai_classifier.client is None:
             return {'status': 'failed', 'processed': 0, 'detail': 'La IA no está disponible. Configura el proveedor antes de reanudar.'}
         counters = {key: int((previous or {}).get(key, 0)) for key in ('completed', 'classified', 'uncertain')}
-        plan = list(pending_by_post(db, month=month, post_id=post_id, include_review=include_review, review_before=review_before))
+        plan = list(pending_by_post(db, month=month, post_id=post_id, include_review=include_review, review_before=review_before, date_from=date_from, date_to=date_to))
         total = counters['completed'] + sum(len(todo) for _, _, todo in plan)
         progress(stage='analysis', total=total, **counters, detail='Analizando todos los pendientes y dudosos con la información disponible.')
         batches = iter((identity, context, todo[start:start + 12]) for identity, context, todo in plan

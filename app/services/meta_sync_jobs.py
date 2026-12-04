@@ -126,7 +126,7 @@ def _run(job_id, scope):
                     # The result rows and this cursor commit in the same transaction.
                     current.progress_json = json.dumps({**json.loads(current.progress_json or '{}'), **value}, ensure_ascii=False)
                 result = analyze_all(db, month=options.get('month'), post_id=options.get('post_id'),
-                                     include_review=options.get('include_review', True), review_before=job.created_at,
+                                     include_review=options.get('include_review', True), review_before=job.created_at, date_from=options.get('date_from'), date_to=options.get('date_to'),
                                      previous=saved, progress=progress, should_cancel=cancelled, checkpoint=checkpoint, concurrency=3)
             elif scope.startswith("source:"):
                 from app.services.publications import sync_external
@@ -150,7 +150,7 @@ def _run(job_id, scope):
         db.commit()
 
 
-def start_opinion_analysis(db, *, month=None, post_id=None, include_review=True, actor=None, resume_id=None):
+def start_opinion_analysis(db, *, month=None, post_id=None, include_review=True, actor=None, resume_id=None, date_from=None, date_to=None):
     from fastapi import HTTPException
     from app.services.audit import record
     with _start_lock:
@@ -174,7 +174,7 @@ def start_opinion_analysis(db, *, month=None, post_id=None, include_review=True,
                               created_at=datetime.now(timezone.utc), progress_json=json.dumps({
                                   'stage': 'queued', 'completed': 0, 'classified': 0, 'uncertain': 0,
                                   'model': settings.OPINION_ANALYSIS_MODEL,
-                                  'filters': {'month': month, 'post_id': post_id, 'include_review': include_review},
+                                  'filters': {'month': month, 'post_id': post_id, 'include_review': include_review, 'date_from': date_from, 'date_to': date_to},
                                   'detail': 'Análisis completo en segundo plano. Puedes seguir navegando.'}, ensure_ascii=False))
             db.add(job)
         record(db, actor, 'opinion_analysis_resumed' if resume_id else 'opinion_analysis_started', job.id,

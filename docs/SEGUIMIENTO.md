@@ -1,10 +1,20 @@
 # Ordenemos a Neiva — seguimiento de desarrollo
 
-Actualizado: **26 de noviembre de 2026**.
+Actualizado: **28 de noviembre de 2026**.
 
 Este archivo es la lista central de avance. Una tarea terminada se marca `[x]` y se tacha con `~~texto~~`. Las tareas parciales permanecen abiertas. «Terminado» significa implementado y comprobado en el alcance indicado; no implica aprobación para producción ni publicación en GitHub.
 
 ## Desarrollado y comprobado
+
+- [x] ~~Separar el rango de la comparación y permitir fechas concretas independientes.~~ Modos exclusivos Filtrar por rango / Comparar fechas en Opinión e Indicadores; consulta individual o comparación de hasta 60 días, semanas o meses, también entre años, lista visible, control de duplicados y botón explícito. 56 pruebas afectadas, build/TypeScript/lint y 34 comprobaciones de navegador aprobados.
+
+- [x] ~~Comparar también días y semanas, además de meses.~~ Selector Días/Semanas/Meses en Opinión e Indicadores; ampliado posteriormente a uno a sesenta períodos, límites de Colombia, semanas ISO de lunes a domingo, comparación de posturas/volumen y consulta del detalle. 55 pruebas afectadas, build/lint y 25 comprobaciones de navegador aprobados.
+
+- [x] ~~Filtrar Opinión sobre Johan e Indicadores por fechas inclusivas en Colombia.~~ Se usa fecha del comentario y se incluyen respuestas recientes en publicaciones antiguas; los expedientes y publicaciones explicitan sus propias bases temporales. El alcance de los trabajos de IA conserva el rango.
+- [x] ~~Comparar dos o más meses y consultar detalle por semana y día.~~ Ampliado posteriormente a uno a sesenta meses, volumen/postura y variación sin divisiones por cero; semanas desde lunes, temas registrados, consulta de detalle y paginación.
+- [x] ~~Ampliar la cobertura del mapa y mostrar la evidencia y los comentarios sin ubicación.~~ Lectura de toda la captura con referencias textuales, sin exigir una fila previa de incidente; rango, vínculos de origen y expediente, precisión aproximada y acciones de verificación/atención. No crea casos ni inventa coordenadas.
+- [x] ~~Incluir reacciones en Opinión con interpretación por publicación y justificación.~~ Tipos disponibles, apoyo/crítica interpretados o sin determinar, captura parcial, control de edición y auditoría. No equivale a votos ni permite inferir postura individual por un emoji. Ver [funcionamiento, límites y pruebas](ANALISIS_POR_PERIODOS_20261128.md).
+- [ ] Obtener y verificar direcciones o coordenadas del hecho para ofrecer ubicaciones exactas. Actualmente el mapa presenta referencias aproximadas; los datos sin ubicación se conservan para revisión.
 
 - [x] ~~Enviar bienvenida con credenciales y botón de acceso al crear una cuenta.~~ Correo propio del nuevo usuario, contraseña inicial, rol, logo y colores de la plataforma. Cola cifrada, reintentos, comprobación de vigencia y estado consultable en Configuración. 289 pruebas de backend (1 omitida), build/lint y 18 comprobaciones de navegador. Ver [flujo y configuración](BIENVENIDA_USUARIOS.md).
 - [ ] Configurar la URL pública del frontend en `PUBLIC_APP_URL` al desplegar. El botón de bienvenida apunta actualmente al acceso local; otros equipos necesitarán una dirección accesible.

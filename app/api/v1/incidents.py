@@ -7,6 +7,7 @@ from app.core.database import get_db
 from app.models.incident import Incident
 from app.schemas.incident import IncidentCreate, IncidentResponse
 from app.services.map_evidence import audit_incidents
+from app.services.periods import get_period
 
 router = APIRouter(prefix="/map", tags=["Mapa Termómetro Ciudadano"])
 
@@ -18,6 +19,7 @@ def get_map_incidents(
     source: Optional[str] = Query(None, description="Red social / Canal"),
     search: Optional[str] = Query(None, description="Búsqueda por texto"),
     db: Session = Depends(get_db),
+    period=Depends(get_period),
 ):
     query = db.query(Incident)
 
@@ -45,13 +47,23 @@ def get_map_incidents(
         )
 
     items, _ = audit_incidents(db, query.order_by(desc(Incident.created_at)).all())
-    return items
+    return [item for item in items if period.contains(item.get('date_time'))]
+
+
+@router.get('/reports')
+def territorial_reports(db: Session = Depends(get_db), period=Depends(get_period), category: str | None = None,
+    priority: str | None = None, zone: str | None = None, source: str | None = None,
+    status: str | None = None, search: str | None = Query(None, max_length=200),
+    unlocated_offset: int = Query(0, ge=0), unlocated_limit: int = Query(30, ge=1, le=100)):
+    from app.services.territorial_analysis import report
+    return report(db, period, category=category, priority=priority, zone=zone, source=source, status=status, search=search,
+                  unlocated_offset=unlocated_offset, unlocated_limit=unlocated_limit)
 
 
 @router.get("/audit")
-def get_map_audit(db: Session = Depends(get_db)):
-    _, summary = audit_incidents(db, db.query(Incident).all())
-    return summary
+def get_map_audit(db: Session = Depends(get_db), period=Depends(get_period)):
+    items, summary = audit_incidents(db, db.query(Incident).all())
+    return {**summary, 'period': period.data(), 'in_period': sum(period.contains(item.get('date_time')) for item in items)}
 
 @router.post("/incidents", response_model=IncidentResponse, status_code=status.HTTP_201_CREATED)
 def create_map_incident(incident_in: IncidentCreate, db: Session = Depends(get_db)):
