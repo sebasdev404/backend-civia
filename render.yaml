@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://render.com/schema/render.yaml.json
+services:
+  - type: web
+    name: ordenemos-neiva-qa-api
+    region: virginia
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    autoDeployTrigger: "off"
+    dockerCommand: python ops/render_start.py
+    preDeployCommand: python manage.py migrate
+    healthCheckPath: /health/ready
+    disk:
+      name: qa-media
+      mountPath: /app/static
+      sizeGB: 1
+    envVars:
+      - key: CIVIA_CONTAINER_USER
+        value: root
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ordenemos-neiva-qa-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "480"
+      - key: BACKEND_CORS_ORIGINS
+        sync: false
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: BFF_PROXY_SECRET
+        sync: false
+      - key: AUTO_SYNC_ENABLED
+        value: "false"
+      - key: AUTO_ANALYZE_ENABLED
+        value: "false"
+
+databases:
+  - name: ordenemos-neiva-qa-db
+    region: virginia
+    plan: basic-256mb
+    postgresMajorVersion: "18"
+    ipAllowList: []

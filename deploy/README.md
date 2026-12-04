@@ -1,8 +1,66 @@
-# Despliegue de Ordenemos a Neiva
+# Despliegue de Orden para Neiva
+
+Para habilitar un entorno de pruebas en la nube, sigue [Pruebas en Vercel y Render](#pruebas-en-vercel-y-render). Las siguientes secciones también documentan la instalación con Compose en un servidor propio.
 
 Este paquete prepara un servidor Linux con Docker Engine y Compose v2. La aplicación se comprobó localmente con PostgreSQL y Next en modo producción. **Las imágenes Linux y el dominio definitivo deben verificarse en el servidor de destino; este archivo no acredita un despliegue público.**
 
 Los repositorios deben quedar juntos: `backend-civia/` y `frontend-civia/`. El directorio de trabajo para los comandos siguientes es `backend-civia/deploy/`.
+
+## Pruebas en Vercel y Render
+
+Vercel aloja Next.js y su intermediario de sesiones. Render aloja FastAPI y PostgreSQL 18 en Virginia. La API usa la conexión interna de la base y un disco persistente de 1 GB para portadas y miniaturas. El Blueprint usa planes pagos para la API, la base y el disco. Confirma el costo en Render antes de crear los servicios. Una nueva versión de la API deja el servicio brevemente fuera de línea mientras Render cambia de instancia. [Precios de Render](https://render.com/pricing) · [Discos persistentes](https://render.com/docs/disks)
+
+### 1. Sube a GitHub las dos ramas de pruebas
+
+1. En `frontend-civia` y `backend-civia`, revisa `git status --short` y crea una rama `qa` desde la versión que vas a probar. Si la rama aún no existe, usa `git switch -c qa` en cada repositorio.
+2. Confirma los cambios que quieres probar, incluidos `frontend-civia/vercel.json`, `backend-civia/render.yaml`, `backend-civia/Dockerfile` y `backend-civia/ops/render_start.py`. Publica cada rama con `git push -u origin qa`.
+3. Guarda los `.env`, contraseñas y respaldos fuera de Git. Los dos proveedores admiten variables privadas desde sus paneles.
+
+### 2. Crea el proyecto de pruebas de Vercel
+
+1. En Vercel selecciona **Add New → Project** e importa `frontend-civia` como un proyecto dedicado a pruebas. Usa el directorio raíz del repositorio, el preset **Next.js** y **Node.js 24.x**.
+2. En **Settings → Environments → Production → Branch Tracking**, selecciona `qa`. Copia el dominio estable en **Domains**, por ejemplo `https://ordenemos-neiva-qa.vercel.app`. Usa ese mismo dominio en todas las pruebas de acceso. [Ramas y despliegues en Vercel](https://vercel.com/docs/git)
+3. Genera una clave compartida con `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Guárdala de forma privada para usarla en ambos proveedores.
+
+### 3. Crea la API y PostgreSQL desde Render
+
+1. En Render selecciona **New → Blueprint**, conecta `backend-civia` y elige la rama `qa` y el archivo `render.yaml` de la raíz. [Primer despliegue en Render](https://render.com/docs/your-first-deploy) · [Referencia de Blueprints](https://render.com/docs/blueprint-spec)
+2. Completa los tres valores que solicita el Blueprint. Reemplaza el dominio de ejemplo por el que copiaste de Vercel y conserva los corchetes y comillas en el valor de CORS.
+
+| Variable en Render | Valor |
+| --- | --- |
+| `BACKEND_CORS_ORIGINS` | `["https://ordenemos-neiva-qa.vercel.app"]` |
+| `PUBLIC_APP_URL` | `https://ordenemos-neiva-qa.vercel.app` |
+| `BFF_PROXY_SECRET` | Clave compartida del paso 2 |
+
+3. Confirma la creación. Render asigna `DATABASE_URL` desde PostgreSQL, genera `SECRET_KEY` y aplica las migraciones antes de iniciar FastAPI. Cuando el servicio esté activo, abre `https://TU-SERVICIO.onrender.com/health/ready` y comprueba que devuelva `{"status":"ready"}`.
+
+### 4. Conecta Vercel con la API y crea el primer acceso
+
+1. En **Vercel → Settings → Environment Variables**, crea estas variables en el entorno **Production** del proyecto de pruebas. Deja habilitada la exposición de las variables de sistema de Vercel para que FastAPI pueda distinguir a los visitantes al limitar intentos de inicio de sesión. [Variables de entorno de Vercel](https://vercel.com/docs/environment-variables) · [Variables de sistema](https://vercel.com/docs/environment-variables/system-environment-variables)
+
+| Variable en Vercel | Valor |
+| --- | --- |
+| `CIVIA_BACKEND_API_URL` | `https://TU-SERVICIO.onrender.com/api/v1` |
+| `CIVIA_PUBLIC_ORIGIN` | Dominio estable HTTPS de Vercel, sin barra final |
+| `CIVIA_PROXY_SECRET` | Mismo valor que `BFF_PROXY_SECRET` en Render |
+
+2. Despliega de nuevo la rama `qa` desde **Deployments** de Vercel para aplicar las variables.
+3. Abre **Shell** del servicio de Render y ejecuta lo siguiente con los datos del administrador. La terminal solicita una contraseña inicial de al menos 14 caracteres. [Shell de Render](https://render.com/docs/ssh)
+
+   ```bash
+   python manage.py migrate --check
+   python manage.py bootstrap-admin --email 'TU_CORREO' --name 'Tu nombre'
+   ```
+
+### 5. Comprueba que la plataforma funciona antes de compartirla
+
+1. Abre el dominio estable de Vercel en incógnito, inicia sesión con el administrador y verifica que puedes abrir Indicadores, Opinión Johan y Mapa. Cierra sesión y vuelve a entrar. Crea cuentas individuales desde la gestión de usuarios para quienes vayan a probar. Si el enlace también debe exigir autenticación de Vercel antes de mostrar el inicio de sesión, configura **Deployment Protection → All Deployments**, disponible en Pro y Enterprise. [Protección de despliegues](https://vercel.com/docs/deployment-protection)
+2. La base se crea vacía. Para comprobar las cifras y filtros con datos, usa una captura autorizada de una página de Meta de prueba o prepara una copia anonimizada del histórico para este entorno. Los pasos de [traslado de una copia](#conservar-la-información-existente) documentan el respaldo original y requieren un destino vacío. Una restauración del histórico debe planearse antes de migrar y crear el administrador del destino.
+3. La sincronización periódica y el análisis automático quedan desactivados. Para una captura manual autorizada, configura `META_PAGE_ID`, `META_PAGE_ACCESS_TOKEN` y un `META_VERIFY_TOKEN` privado en Render, despliega de nuevo y usa el botón de sincronizar en Expedientes. Para probar análisis con IA, configura `OPENAI_API_KEY` en Render, despliega los cambios y usa **Analizar pendientes y dudosos** en Opinión Johan. Para probar correos de acceso o recuperación, configura y verifica SMTP por separado.
+4. Con datos cargados, compara un rango contra **Todo el histórico**, abre **Ver comentarios**, compara el total indicado por el listado con el del gráfico si ambos cubren el mismo filtro y revisa que el mapa recalcule sus conteos al filtrar. Verifica que los datos sigan disponibles después de un despliegue de la API. Para importaciones y exportaciones a través de Vercel, prueba con archivos menores de 4,5 MB, el límite predeterminado de sus funciones. [Límite de carga de Vercel](https://vercel.com/docs/errors/function_payload_too_large)
+
+Los cambios de `qa` se despliegan automáticamente en el proyecto de Vercel. En Render, sube los cambios de la API a `qa` y ejecuta **Manual Deploy → Deploy latest commit**. Render aplica primero las migraciones del nuevo commit.
 
 ## Configuración privada
 

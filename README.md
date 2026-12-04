@@ -1,4 +1,4 @@
-# Ordenemos a Neiva — API y operación
+# Orden para Neiva — API y operación
 
 Proyecto independiente de escucha y gestión ciudadana en Neiva. Organiza publicaciones y comentarios de Meta, análisis sujetos a revisión y expedientes de atención. No acredita radicación oficial, envío de respuestas o recepción de una solicitud por otra entidad.
 
@@ -34,6 +34,7 @@ Las pruebas de integración de lectura necesitan PostgreSQL con el esquema actua
 - [Seguridad de sesiones](docs/SEGURIDAD_SESIONES_20261125.md).
 - [Preparar y cambiar el correo de recuperación](docs/CORREO_GMAIL.md).
 - [Preparación de producción y evidencias](docs/PREPARACION_PRODUCCION_20261125.md).
+- [Pruebas en Vercel y Render con PostgreSQL](deploy/README.md#pruebas-en-vercel-y-render).
 - [Despliegue, importación de datos, copias y reversión](deploy/README.md).
 
 `deploy/` contiene Compose, Caddy y archivos de configuración de ejemplo sin secretos. El despliegue público y su aceptación están pendientes del alojamiento, dominio, correo y comprobaciones en el destino definitivo.
