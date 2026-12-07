@@ -155,6 +155,7 @@ def start_opinion_analysis(db, *, month=None, post_id=None, include_review=True,
                            date_from=None, date_to=None, recheck_neutral=False):
     from fastapi import HTTPException
     from app.services.audit import record
+    from app.services.opinion_model import get_opinion_model
     with _start_lock:
         active = db.query(MetaSyncJob).filter(MetaSyncJob.active_key.in_((OPINION_SCOPE, 'analysis'))).first()
         if active:
@@ -168,6 +169,8 @@ def start_opinion_analysis(db, *, month=None, post_id=None, include_review=True,
             if job.status not in ('partial', 'failed', 'interrupted', 'cancelled'):
                 raise HTTPException(409, 'Este trabajo no necesita reanudarse.')
             saved = json.loads(job.progress_json or '{}')
+            if not saved.get('model'):
+                saved['model'] = get_opinion_model(db)
             job.progress_json = json.dumps({**saved, 'stage': 'queued', 'cancel_requested': False,
                                            'detail': 'Reanudando desde el último lote guardado.'}, ensure_ascii=False)
             job.status, job.error, job.result_json, job.active_key = 'queued', None, None, OPINION_SCOPE
@@ -175,7 +178,7 @@ def start_opinion_analysis(db, *, month=None, post_id=None, include_review=True,
             job = MetaSyncJob(id=str(uuid.uuid4()), scope=OPINION_SCOPE, active_key=OPINION_SCOPE, status='queued',
                               created_at=datetime.now(timezone.utc), progress_json=json.dumps({
                                   'stage': 'queued', 'completed': 0, 'classified': 0, 'uncertain': 0,
-                                  'model': settings.OPINION_ANALYSIS_MODEL,
+                                  'model': get_opinion_model(db),
                                   'filters': {'month': month, 'post_id': post_id, 'include_review': include_review, 'date_from': date_from, 'date_to': date_to, 'recheck_neutral': recheck_neutral},
                                   'detail': 'Análisis completo en segundo plano. Puedes seguir navegando.'}, ensure_ascii=False))
             db.add(job)

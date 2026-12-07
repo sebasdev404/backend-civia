@@ -8,6 +8,7 @@ from app.models.conversation import PostContext
 from app.services.conversation import analyze_pending, context_for, facebook_posts, overview
 from app.services.meta_sync_jobs import latest_job
 from app.services.meta_sync_jobs import OPINION_SCOPE, job_data, start_opinion_analysis
+from app.services.opinion_model import get_opinion_model
 from app.models.publication import MetaSyncJob
 from app.models.meta_post import MetaPost
 from sqlalchemy import or_, desc
@@ -89,7 +90,7 @@ def get_overview(month: str | None = None, post_id: str | None = None,
     job = latest_job(db, "analysis") if settings.AUTO_ANALYZE_ENABLED else None
     return {**data, "automatic_analysis": settings.AUTO_ANALYZE_ENABLED,
             "analysis_status": job.status if job else "idle",
-            "analysis_model": settings.OPINION_ANALYSIS_MODEL,
+            "analysis_model": get_opinion_model(db),
             "analysis_job": job_data(latest_job(db, OPINION_SCOPE))}
 
 

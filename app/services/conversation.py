@@ -16,6 +16,7 @@ from app.models.meta_post import MetaPost
 from app.models.conversation import CommentAnalysis, PostContext
 from app.services.ai_classifier import ai_classifier
 from app.core.config import settings
+from app.services.opinion_model import get_opinion_model
 
 logger = logging.getLogger(__name__)
 VERSION = "contextual-v2"
@@ -347,11 +348,11 @@ def overview(db, *, month=None, post_id=None, stance=None, topic=None, narrative
             "has_more": offset + limit < len(selected), "ai_available": ai_classifier.client is not None}
 
 
-def classify_batch(context, comments, client):
+def classify_batch(context, comments, client, *, model=None):
     # Short local IDs avoid numerical corruption/omission of long Meta identifiers.
     identities = {f'comment_{index}': comment['id'] for index, comment in enumerate(comments)}
     model_comments = [{**comment, 'id': identity} for identity, comment in zip(identities, comments)]
-    model = settings.OPINION_ANALYSIS_MODEL
+    model = model or settings.OPINION_ANALYSIS_MODEL
     effort = 'medium' if model.startswith('gpt-6') else 'low'
     model_options = ({'reasoning_effort': effort} if model.startswith(('gpt-5', 'gpt-6', 'o'))
                      else {'temperature': 0.1})
@@ -418,6 +419,7 @@ def pending_by_post(db, *, post_id=None, month=None, include_review=False, revie
 def _analyze_pending(db, *, post_id=None, month=None, limit=20, date_from=None, date_to=None):
     if ai_classifier.client is None:
         return {"status": "failed", "processed": 0, "detail": "La IA no está disponible. Los comentarios conservan su estado pendiente."}
+    model = get_opinion_model(db)
     processed = 0
     for identity, context, todo in pending_by_post(db, post_id=post_id, month=month, date_from=date_from, date_to=date_to):
         # Lotes pequeños con escritura por lote; reintentar no vuelve a cobrar lo ya guardado.
@@ -425,7 +427,7 @@ def _analyze_pending(db, *, post_id=None, month=None, limit=20, date_from=None, 
         for start in range(0, len(todo), 5):
             batch = todo[start:start + 5]
             try:
-                results = classify_batch(context, [comment for comment, _ in batch], ai_classifier.client)
+                results = classify_batch(context, [comment for comment, _ in batch], ai_classifier.client, model=model)
             except Exception as exc:
                 logger.warning("No se pudo completar el análisis contextual (%s); se conserva pendiente", type(exc).__name__)
                 return {"status": "partial" if processed else "failed", "processed": processed,
@@ -451,6 +453,8 @@ def _provider_failure(exc):
         return 'El proveedor de IA limitó las solicitudes o no tiene saldo disponible. El avance está guardado; revisa el proveedor antes de reanudar.'
     if code in (401, 403):
         return 'El proveedor rechazó las credenciales o los permisos de IA. El avance está guardado.'
+    if code == 404:
+        return 'El proveedor no encontró el modelo del trabajo. Revisa si está habilitado en tu cuenta de OpenAI. El avance está guardado.'
     return 'La IA no completó el lote después de reintentarlo. El avance está guardado y puedes reanudar sin repetir los resultados ya confirmados.'
 
 
@@ -463,19 +467,20 @@ def analyze_all(db, *, month=None, post_id=None, include_review=True, review_bef
     try:
         if ai_classifier.client is None:
             return {'status': 'failed', 'processed': 0, 'detail': 'La IA no está disponible. Configura el proveedor antes de reanudar.'}
+        model = (previous or {}).get('model') or get_opinion_model(db)
         counters = {key: int((previous or {}).get(key, 0)) for key in ('completed', 'classified', 'uncertain')}
         plan = list(pending_by_post(db, month=month, post_id=post_id, include_review=include_review, review_before=review_before,
                                     date_from=date_from, date_to=date_to, recheck_neutral=recheck_neutral))
         total = counters['completed'] + sum(len(todo) for _, _, todo in plan)
         detail = ('Reevaluando las posturas neutrales con el contexto de la publicación.' if recheck_neutral
                   else 'Analizando todos los pendientes y dudosos con la información disponible.')
-        progress(stage='analysis', total=total, **counters, detail=detail)
+        progress(stage='analysis', total=total, model=model, **counters, detail=detail)
         batches = iter((identity, context, todo[start:start + 12]) for identity, context, todo in plan
                        for start in range(0, len(todo), 12))
         def classify(context, comments):
             for attempt in range(2):
                 try:
-                    return classify_batch(context, comments, ai_classifier.client)
+                    return classify_batch(context, comments, ai_classifier.client, model=model)
                 except Exception as exc:
                     if attempt == 1 and isinstance(exc, ValueError) and len(comments) > 1:
                         middle = len(comments) // 2

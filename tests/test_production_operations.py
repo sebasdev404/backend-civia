@@ -102,6 +102,23 @@ class ProductionOperations(unittest.TestCase):
         data=self.client.get('/api/v1/system/diagnostics',headers=self.fixture.headers()).json()
         self.assertEqual(data['postgres']['cases_count'],1);self.assertNotIn('99.98',json.dumps(data));self.assertNotIn('Entrenado',json.dumps(data))
 
+    def test_only_admin_can_select_and_persist_the_opinion_model(self):
+        route = '/api/v1/system/opinion-model'
+        admin = self.fixture.headers()
+        other = self.fixture.headers('SECRETARIO')
+        self.assertEqual(self.client.get(route, headers=admin).json()['model'], settings.OPINION_ANALYSIS_MODEL)
+        self.assertEqual(self.client.get(route, headers=other).status_code, 403)
+        self.assertEqual(self.client.put(route, headers=other, json={'model': 'gpt-6-luna'}).status_code, 403)
+        self.assertEqual(self.client.put(route, headers=admin, json={'model': 'unsupported-model'}).status_code, 422)
+        for model in ('gpt-6-luna', 'gpt-6.2-astra'):
+            self.assertEqual(self.client.put(route, headers=admin, json={'model': model}).json()['model'], model)
+            self.assertEqual(self.client.get(route, headers=admin).json()['model'], model)
+        diagnostics = self.client.get('/api/v1/system/diagnostics', headers=admin).json()
+        self.assertEqual(diagnostics['ai']['model'], 'gpt-6.2-astra')
+        self.assertEqual(diagnostics['postgres']['state'], 'operational')
+        audit = self.db.query(AuditEvent).filter_by(action='opinion_model_updated').all()
+        self.assertEqual({event.details['model'] for event in audit}, {'gpt-6-luna', 'gpt-6.2-astra'})
+
     def test_mail_queue_is_encrypted_durable_and_invalidated_on_password_change(self):
         with patch('app.services.password_recovery.generate_otp_code',return_value='246810'):
             row=enqueue(self.db,'admin@fixture.invalid');self.db.commit()

@@ -20,6 +20,7 @@ from app.models.publication import MetaSyncJob
 from app.services import conversation as svc
 from app.services import meta_sync_jobs as jobs
 from app.services.ai_classifier import AIClassifierService
+from app.services.opinion_model import set_opinion_model
 
 
 def result(stance="support", **extra):
@@ -307,7 +308,7 @@ class ConversationTests(unittest.TestCase):
         self.post.raw_comments_json = json.dumps(comments)
         self.db.commit()
 
-        def classify(context, batch, client):
+        def classify(context, batch, client, *, model):
             return {comment["id"]: result() for comment in batch}
 
         with patch.object(jobs.settings, "AUTO_ANALYZE_ENABLED", True), \
@@ -338,7 +339,7 @@ class ConversationTests(unittest.TestCase):
         from datetime import datetime, timezone
         self.post.raw_comments_json = json.dumps([{'id': f'full-{index}', 'content': 'Excelente Johan, siga así.'} for index in range(37)])
         self.db.commit()
-        def classify(context, comments, client):
+        def classify(context, comments, client, *, model):
             self.assertFalse(context['ready'])
             return {comment['id']: result() for comment in comments}
         with patch.object(svc, 'classify_batch', side_effect=classify) as provider:
@@ -363,7 +364,7 @@ class ConversationTests(unittest.TestCase):
         started = datetime.now(timezone.utc)
         self.post.raw_comments_json = json.dumps([{'id': f'resume-{index}', 'content': 'Eso.'} for index in range(25)])
         self.db.commit()
-        def uncertain(context, comments, client):
+        def uncertain(context, comments, client, *, model):
             return {comment['id']: result('unclear', needs_review=True) for comment in comments}
         with patch.object(svc, 'classify_batch', side_effect=uncertain) as provider:
             first = svc.analyze_all(self.db, review_before=started, should_cancel=lambda: provider.call_count > 0)
@@ -398,7 +399,7 @@ class ConversationTests(unittest.TestCase):
         self.post.raw_comments_json = json.dumps([{'id': f'failure-{index}', 'content': 'Excelente Johan.'} for index in range(24)])
         self.db.commit()
         seen = 0
-        def classify(context, comments, client):
+        def classify(context, comments, client, *, model):
             nonlocal seen
             seen += 1
             if seen > 1:
@@ -415,7 +416,7 @@ class ConversationTests(unittest.TestCase):
         barrier = threading.Barrier(3)
         self.post.raw_comments_json = json.dumps([{'id': f'parallel-{index}', 'content': 'Excelente Johan.'} for index in range(36)])
         self.db.commit()
-        def classify(context, comments, client):
+        def classify(context, comments, client, *, model):
             barrier.wait(timeout=5)
             return {comment['id']: result() for comment in comments}
         with patch.object(svc, 'classify_batch', side_effect=classify):
@@ -425,9 +426,16 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(self.db.query(CommentAnalysis).count(), 36)
 
     def test_background_job_saves_batch_cursor_and_selected_scope(self):
+        set_opinion_model(self.db, 'gpt-6-luna', 'tester')
+        self.db.commit()
         with patch.object(jobs._executor, 'submit'):
             created = self.client.post('/conversation/analysis-jobs', json={'post_id': 'FB_1', 'month': '2026-11'}).json()
-        def classify(context, comments, client):
+        self.assertEqual(created['progress']['model'], 'gpt-6-luna')
+        set_opinion_model(self.db, 'gpt-6.2-astra', 'tester')
+        self.db.commit()
+        self.assertEqual(self.client.get('/conversation').json()['analysis_model'], 'gpt-6.2-astra')
+        def classify(context, comments, client, *, model):
+            self.assertEqual(model, 'gpt-6-luna')
             return {comment['id']: result() for comment in comments}
         with patch.object(jobs, 'SessionLocal', sessionmaker(bind=self.engine)), patch.object(svc, 'classify_batch', side_effect=classify):
             jobs._run(created['id'], jobs.OPINION_SCOPE)
@@ -436,9 +444,18 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual(job['status'], 'success')
         self.assertEqual(job['progress']['completed'], 3)
         self.assertEqual(job['progress']['total'], 3)
+        self.assertEqual(job['progress']['model'], 'gpt-6-luna')
         self.assertEqual(job['progress']['filters']['post_id'], 'FB_1')
         self.assertEqual(self.db.query(CommentAnalysis).count(), 3)
         self.assertIsNone(self.db.get(MetaSyncJob, created['id']).active_key)
+
+    def test_pending_batch_uses_selected_model(self):
+        set_opinion_model(self.db, 'gpt-6.2-astra', 'tester')
+        self.db.commit()
+        response, provider = self.analyze()
+        self.assertEqual(response.status_code, 200, response.text)
+        provider.assert_called_once()
+        self.assertEqual(provider.call_args.kwargs['model'], 'gpt-6.2-astra')
 
     def test_scoped_analysis_and_selector_exclude_instagram_and_other_months(self):
         options = self.client.get('/conversation/posts').json()
@@ -512,7 +529,7 @@ class ConversationTests(unittest.TestCase):
         self.assertEqual([row['id'] for row in sent['comments']], ['comment_0', 'comment_1'])
 
     def test_one_malformed_comment_does_not_prevent_other_comments_from_being_classified(self):
-        def classify(context, comments, client):
+        def classify(context, comments, client, *, model):
             if any(comment['id'] == 'c2' for comment in comments):
                 raise ValueError('Provider omitted this entry')
             return {comment['id']: result() for comment in comments}
