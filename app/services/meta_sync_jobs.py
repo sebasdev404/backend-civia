@@ -15,6 +15,7 @@ _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="civia-sync")
 _start_lock = threading.Lock()
 TERMINAL = {"success", "partial", "failed", "interrupted", "cancelled"}
 OPINION_SCOPE = 'opinion-analysis'
+REACTION_HISTORY_SCOPE = 'reaction-history'
 ANALYSIS_RETRY_DELAY = timedelta(minutes=5)
 
 
@@ -106,6 +107,9 @@ def _run(job_id, scope):
         try:
             if scope == "connected":
                 result = _connected_sync(db, progress)
+            elif scope == REACTION_HISTORY_SCOPE:
+                from app.services.publication_reaction_history import recover_reaction_history
+                result = recover_reaction_history(db, settings.META_PAGE_ACCESS_TOKEN, progress)
             elif scope == 'news-monitor':
                 from app.services.news_monitor import run_monitor
                 result = run_monitor(db, progress)

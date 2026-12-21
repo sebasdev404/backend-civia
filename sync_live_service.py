@@ -1,8 +1,6 @@
 import os
 import sys
 import json
-import urllib.request
-import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from typing import List, Dict, Any
@@ -17,6 +15,7 @@ from app.models.meta_post import MetaPost
 from app.services.ai_classifier import ai_classifier
 from app.services.facebook_graph import COMMENT_FIELDS, facebook_author_fields, graph_get, iter_connection, read_post_comments
 from app.services.instagram_graph import MEDIA_FIELDS, get_instagram_connection, normalize_instagram_comment, read_instagram_comments
+from app.services.post_images import cache_cover
 
 os.makedirs("static/covers", exist_ok=True)
 
@@ -51,31 +50,9 @@ def get_month_key(iso_str: str) -> str:
         return "2026-10"
     return iso_str[:7]
 
-def download_and_cache_cover(post_id: str, remote_url: str) -> str:
-    """
-    Descarga la imagen de Meta y la almacena localmente en static/covers/{post_id}.jpg
-    para evitar expiraciones de tokens CDN (error 403 Forbidden).
-    """
-    safe_id = post_id.replace(":", "_").replace("/", "_")
-    local_path = os.path.join("static", "covers", f"{safe_id}.jpg")
-    public_url = f"http://localhost:8000/static/covers/{safe_id}.jpg"
-
-    if os.path.exists(local_path) and os.path.getsize(local_path) > 1000:
-        return public_url
-
-    if remote_url and remote_url.startswith("http"):
-        try:
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-            req = urllib.request.Request(remote_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=12) as response:
-                with open(local_path, "wb") as f:
-                    f.write(response.read())
-            print(f"Caratula guardada localmente: {local_path} ({os.path.getsize(local_path)} bytes)", flush=True)
-            return public_url
-        except Exception as e:
-            print(f"No se pudo descargar portada para {post_id}: {e}", flush=True)
-
-    return public_url if os.path.exists(local_path) and os.path.getsize(local_path) > 1000 else None
+def download_and_cache_cover(post_id: str, remote_url: str) -> str | None:
+    cover = cache_cover(post_id, remote_url)
+    return f"http://localhost:8000/static/covers/{cover.name}" if cover is not None else None
 
 def is_meaningful_comment(text_val: str) -> bool:
     if not text_val:
@@ -219,7 +196,7 @@ def sync_facebook_live_posts(db, stats=None, max_posts=3000, *, classify_cases=T
             post.source, post.created_time = "Facebook", item.get("created_time")
             post.published_at = format_colombia_datetime(post.created_time)
             post.month_key, post.permalink_url = get_month_key(post.created_time), item.get("permalink_url")
-            post.cover_image = post.cover_image or item.get("full_picture")
+            post.cover_image = item.get("full_picture") or post.cover_image
             attachments = (item.get("attachments") or {}).get("data", [])
             post.media_type = "video" if attachments and "video" in str(attachments[0]).lower() else "image"
             reported = (item.get("comments") or {}).get("summary", {}).get("total_count")
@@ -252,9 +229,7 @@ def sync_facebook_live_posts(db, stats=None, max_posts=3000, *, classify_cases=T
             print(f"Comentarios de {pid} sin actualizar: {exc}", flush=True)
             continue
 
-        # Descargar carátula local
-        cached_post = db.get(MetaPost, pid)
-        cover_image = download_and_cache_cover(pid, remote_pic) if cache_covers else ((cached_post.cover_image if cached_post else None) or remote_pic)
+        cover_image = download_and_cache_cover(pid, remote_pic) if cache_covers else None
 
         att = p.get("attachments", {}).get("data", [])
         media_type = "image"
@@ -276,7 +251,7 @@ def sync_facebook_live_posts(db, stats=None, max_posts=3000, *, classify_cases=T
 
         meta_post.title = title
         meta_post.message = message
-        meta_post.cover_image = cover_image
+        meta_post.cover_image = cover_image or remote_pic or meta_post.cover_image
         meta_post.media_type = media_type
         meta_post.permalink_url = permalink
         meta_post.created_time = created_time
@@ -405,7 +380,7 @@ def _prepare_instagram_media(media, token, comments_available, cache_covers=True
     """Descarga recursos sin compartir la sesión SQLAlchemy entre hilos."""
     is_video = media.get("media_type") == "VIDEO"
     cover_url = media.get("thumbnail_url") if is_video else media.get("media_url")
-    cover = download_and_cache_cover(f"IG_{media['id']}", cover_url) if cover_url and cache_covers else cover_url
+    cover = (download_and_cache_cover(f"IG_{media['id']}", cover_url) or cover_url) if cache_covers else cover_url
     captured = None
     error = None
     if comments_available:
@@ -463,7 +438,7 @@ def sync_instagram_publications(db, stats=None, max_posts=3000, only_missing=Fal
                     post.created_time = timestamp
                     post.published_at = format_colombia_datetime(timestamp) if timestamp else "Fecha no disponible"
                     post.month_key = timestamp[:7] if timestamp else None
-                    post.cover_image = post.cover_image or cover if not cache_covers else cover
+                    post.cover_image = cover or post.cover_image
                     post.likes_count = media.get("like_count") or 0
                     post.views_count = post.views_count or 0
                     post.shares_count = post.shares_count or 0
